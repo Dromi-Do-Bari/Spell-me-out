@@ -14,6 +14,7 @@ import android.view.inputmethod.InputMethodManager;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,6 +30,8 @@ public final class Keyboard extends InputMethodService {
     private final Predictor[] models = new Predictor[2]; // Owned by the worker.
     private volatile Prediction current;
     private Future<?> pending;
+    private Prediction readingStroke;
+    private final ArrayDeque<Runnable> afterStroke = new ArrayDeque<>();
 
     private KeyPanel panel;
     private boolean active, enabled, selected, russian = true, shift, caps;
@@ -48,6 +51,7 @@ public final class Keyboard extends InputMethodService {
         String correction;
         String[] suggestions;
         boolean awaitingSpace;
+        int gestureLength;
 
         Prediction(String text, boolean ru) {
             this.text = text;
@@ -118,9 +122,11 @@ public final class Keyboard extends InputMethodService {
 
     private void reset() {
         active = false;
+        readingStroke = null;
+        afterStroke.clear();
         invalidatePrediction();
         forgetEdits();
-        if (panel != null) panel.cancelRepeat();
+        if (panel != null) panel.cancelTouches();
         if (!worker.isShutdown()) worker.execute(() -> {
             for (Predictor model : models) if (model != null) model.clear();
         });
@@ -250,6 +256,7 @@ public final class Keyboard extends InputMethodService {
     }
 
     private void refresh() {
+        if (readingStroke != null) return;
         String text = context(getCurrentInputConnection());
         if (text == null) {
             forgetEdits();
@@ -323,11 +330,94 @@ public final class Keyboard extends InputMethodService {
         refresh();
     }
 
+    // Keep fast consecutive gestures and taps in input order without waiting on the UI thread.
+    void swipe(float[] xs, float[] ys) {
+        if (!active || !enabled || mode != KeyPanel.LETTERS) return;
+        if (readingStroke != null) {
+            afterStroke.add(() -> swipe(xs, ys));
+            return;
+        }
+        InputConnection editor = getCurrentInputConnection();
+        String before = context(editor);
+        if (before == null || !TextUtils.isEmpty(editor.getSelectedText(0))) return;
+        showShortcuts(false);
+        invalidatePrediction();
+        Prediction request = new Prediction(before, russian);
+        readingStroke = request;
+        pending = worker.submit(() -> {
+            String[] matches;
+            try {
+                matches = modelFor(request.ru).swipe(before, xs, ys);
+            } catch (IOException | RuntimeException error) {
+                matches = new String[0];
+            }
+            String[] choices = matches;
+            main.post(() -> finishStroke(request, choices));
+        });
+    }
+
+    private void finishStroke(Prediction request, String[] choices) {
+        if (request != readingStroke) return;
+        readingStroke = null;
+        pending = null;
+        InputConnection editor = getCurrentInputConnection();
+        String before = request.text;
+        if (!before.equals(context(editor)) || !TextUtils.isEmpty(editor.getSelectedText(0))) {
+            afterStroke.clear();
+            refresh();
+            return;
+        }
+        if (choices.length > 0) {
+            for (int i = 0; i < choices.length; i++) {
+                String w = choices[i];
+                if (caps) w = w.toUpperCase(Locale.ROOT);
+                else if (shift || w.equals("i") || w.startsWith("i'"))
+                    w = Character.toUpperCase(w.charAt(0)) + w.substring(1);
+                choices[i] = w;
+            }
+            // Defer the separator until the next word. Punctuation goes next to the word.
+            char last = before.isEmpty() ? ' ' : before.charAt(before.length() - 1);
+            boolean gap = Character.isLetterOrDigit(last) || ".,!?;:…)]}»”".indexOf(last) >= 0;
+            String insert = (gap ? " " : "") + choices[0];
+            if (editor.commitText(insert, 1))
+                rememberSwipe(suffix(before + insert), choices, insert.length());
+        }
+        refresh();
+        while (readingStroke == null && !afterStroke.isEmpty()) afterStroke.remove().run();
+    }
+
+    private void rememberSwipe(String expected, String[] choices, int inserted) {
+        forgetEdits();
+        Prediction result = new Prediction(expected, russian);
+        result.ready = true;
+        result.suggestions = choices;
+        result.gestureLength = choices[0].length();
+        current = result;
+        undo = new Undo("", expected, inserted);
+        clearShift();
+        panel.display(choices);
+    }
+
     void accept(int index) {
         InputConnection editor = getCurrentInputConnection();
         Prediction job = current;
         if (job == null || job.awaitingSpace || job.suggestions == null || index >= job.suggestions.length ||
                 !job.text.equals(context(editor))) {
+            refresh();
+            return;
+        }
+        if (job.gestureLength > 0) {
+            if (index == 0) return;
+            String choice = job.suggestions[index];
+            int gap = undo == null ? 0 : undo.remove - job.gestureLength;
+            if (!replace(editor, job.gestureLength, choice)) return;
+            String[] reordered = job.suggestions.clone();
+            reordered[index] = reordered[0];
+            reordered[0] = choice;
+            // Read back the editor because a shorter replacement can reveal older text.
+            String expected = context(editor);
+            if (expected != null && expected.endsWith(choice))
+                rememberSwipe(expected, reordered, choice.length() + gap);
             refresh();
             return;
         }
@@ -383,6 +473,10 @@ public final class Keyboard extends InputMethodService {
     void press(String key) {
         InputConnection editor = getCurrentInputConnection();
         if (!active || editor == null) return;
+        if (readingStroke != null) {
+            afterStroke.add(() -> press(key));
+            return;
+        }
         if (key.equals("menu")) {
             showShortcuts(!shortcuts);
             return;
@@ -431,7 +525,9 @@ public final class Keyboard extends InputMethodService {
                 break;
             default:
                 String value = shift ? key.toUpperCase(Locale.ROOT) : key;
-                boolean trim = suggestedSpace != null && ".,!?;:".contains(key) &&
+                if (current != null && current.gestureLength > 0 && Character.isLetterOrDigit(value.charAt(0))
+                        && current.text.equals(context(editor))) value = " " + value;
+                boolean trim = suggestedSpace != null && ".,!?;:…".contains(key) &&
                         suggestedSpace.equals(context(editor));
                 forgetEdits();
                 if (!trim || !replace(editor, 1, value)) editor.commitText(value, 1);

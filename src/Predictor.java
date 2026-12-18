@@ -15,13 +15,14 @@ import java.util.Map;
 final class Predictor {
     private static final String[] NONE = new String[0];
     private final TinyLlama model;
+    private final SwipeDecoder decoder;
     private final String alphabet;
     private final Word[] byFrequency;
     private final Word[][] initials;
     private final Map<String, Word> dictionary;
     private final Map<String, int[]> contexts;
 
-    private static final class Word {
+    static final class Word {
         final String text;
         final int count;
         Word(String text, int count) {
@@ -34,6 +35,7 @@ final class Predictor {
         model = new TinyLlama(weights);
         alphabet = model.token('ё') != model.token(' ') ? "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
                 : "abcdefghijklmnopqrstuvwxyz";
+        decoder = new SwipeDecoder(alphabet.indexOf('ё') >= 0);
         DataInputStream in = new DataInputStream(new BufferedInputStream(lexicon));
         if (in.readInt() != 0x4c455831) throw new IOException("Invalid lexicon");
         int size = in.readInt();
@@ -44,19 +46,19 @@ final class Predictor {
             byFrequency[i] = w;
             dictionary.put(w.text, w);
         }
-        // Preserve frequency order within each initial. Long prefixes no
-        // longer need a scan of all 80k+ Russian forms on every keystroke.
+        // Keep frequency order. Swiping can match rare words by shape;
+        // ordinary completions still stop at the first singleton.
         initials = new Word[alphabet.length()][];
         int[] counts = new int[initials.length];
         for (Word w : byFrequency) {
             int index = alphabet.indexOf(w.text.charAt(0));
-            if (index >= 0 && w.count >= 2) counts[index]++;
+            if (index >= 0) counts[index]++;
         }
         for (int i = 0; i < counts.length; i++) initials[i] = new Word[counts[i]];
         Arrays.fill(counts, 0);
         for (Word w : byFrequency) {
             int index = alphabet.indexOf(w.text.charAt(0));
-            if (index >= 0 && w.count >= 2) initials[index][counts[index]++] = w;
+            if (index >= 0) initials[index][counts[index]++] = w;
         }
         size = in.readInt();
         contexts = new HashMap<>(size * 4 / 3 + 1);
@@ -145,6 +147,16 @@ final class Predictor {
             if (w.text.startsWith(prefix) && w.text.length() > prefix.length())
                 pool.put(w, pool.getOrDefault(w, 0.0) + weight * Math.log1p(pairs[i+1]));
         }
+    }
+
+    String[] swipe(String before, float[] xs, float[] ys) {
+        // The gesture starts a new word even if the editor hasn't inserted
+        // a separator yet. Reuse the same context counts as tap suggestions.
+        Input input = new Input(before + " ");
+        Map<Word, Double> context = new HashMap<>();
+        addContext(context, input.one, "", 1);
+        addContext(context, input.two, "", 1.5);
+        return decoder.match(xs, ys, alphabet, initials, context);
     }
 
     String[] suggest(String before) {

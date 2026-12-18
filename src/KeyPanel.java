@@ -1,6 +1,5 @@
 package dev.spellmeout.ime;
 
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -9,11 +8,10 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.ImageView;
@@ -39,7 +37,8 @@ final class KeyPanel extends LinearLayout {
     private ImageView shiftKey;
     private boolean ru;
     private String enterIcon, enterLabel;
-    private View repeating;
+    private final KeyTouches touches;
+    private boolean upper, glideEnabled;
 
     KeyPanel(Keyboard keyboard) {
         super(keyboard);
@@ -51,6 +50,7 @@ final class KeyPanel extends LinearLayout {
         keyHeight = Math.min(px(55.5f), dp(Math.max(34, config.screenHeightDp * .102f)));
         barHeight = Math.min(px(41.8f), keyHeight);
         margin = px(2.2f);
+        touches = new KeyTouches(this, keyboard, keyHeight, margin);
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         setOrientation(VERTICAL);
         setBackgroundColor(BASE);
@@ -68,8 +68,10 @@ final class KeyPanel extends LinearLayout {
 
     void show(boolean russian, int mode, boolean shift, boolean caps, boolean predictions,
               boolean numericField, int action) {
-        cancelRepeat();
+        cancelTouches();
         removeAllViews();
+        glideEnabled = predictions && mode == LETTERS;
+        upper = shift;
         letters.clear();
         Arrays.fill(candidates, null);
         shiftKey = null;
@@ -147,7 +149,6 @@ final class KeyPanel extends LinearLayout {
         if (mode == LETTERS) {
             Letter comma = new Letter(",", null);
             comma.smile = drawable("sentiment_satisfied", MUTED);
-            comma.setOnLongClickListener(v -> { keyboard.press("emoji"); return true; });
             addKey(row, comma, ",", 1);
             icon(row, "lang", "language", ru ? "English" : "Русский", 1, 19.5f)
                     .setOnLongClickListener(v -> { keyboard.showPicker(); return true; });
@@ -229,6 +230,8 @@ final class KeyPanel extends LinearLayout {
 
     // Replace just the toolbar so fingers on other keys keep their touch targets.
     void changeToolbar(boolean shortcuts) {
+        LinearLayout bar = (LinearLayout) getChildAt(0);
+        for (int i = 0; i < bar.getChildCount(); i++) touches.cancel(bar.getChildAt(i));
         removeViewAt(0);
         Arrays.fill(candidates, null);
         suggestionBar(shortcuts);
@@ -267,7 +270,9 @@ final class KeyPanel extends LinearLayout {
         for (int i = 0; i < candidates.length; i++) {
             if (candidates[i] == null) continue;
             boolean available = words != null && i < words.length;
-            candidates[i].setText(available ? words[i] : "");
+            String next = available ? words[i] : "";
+            if (!TextUtils.equals(next, candidates[i].getText())) touches.cancel(candidates[i]);
+            candidates[i].setText(next);
             candidates[i].setEnabled(available);
         }
     }
@@ -281,10 +286,7 @@ final class KeyPanel extends LinearLayout {
             String key = line.substring(i, i + 1);
             String alt = hints == null ? null : hints.substring(i, i + 1);
             Letter view = new Letter(key, alt);
-            if (alt != null) {
-                letters.add(view);
-                view.setOnLongClickListener(v -> { keyboard.press(alt); return true; });
-            }
+            if (alt != null) letters.add(view);
             addKey(row, view, key, 1);
         }
     }
@@ -324,6 +326,7 @@ final class KeyPanel extends LinearLayout {
     // Keep active touches on other keys alive when switching case.
     void changeCase(boolean shift, boolean caps) {
         if (shiftKey == null) return;
+        upper = shift;
         for (TextView view : letters) {
             String key = (String) view.getTag();
             view.setText(shift ? key.toUpperCase(Locale.ROOT) : key);
@@ -371,8 +374,7 @@ final class KeyPanel extends LinearLayout {
     }
 
     private void delete(LinearLayout parent, float width) {
-        icon(parent, "delete", "backspace", ru ? "Удалить" : "Delete", width, 24)
-                .setOnTouchListener(this::handleDelete);
+        icon(parent, "delete", "backspace", ru ? "Удалить" : "Delete", width, 24);
     }
 
     private void enter(LinearLayout parent) {
@@ -384,68 +386,84 @@ final class KeyPanel extends LinearLayout {
     }
 
     private Drawable pill(int fill) {
-        int vertical = Math.max(0, (keyHeight - px(34)) / 2);
-        return ripple(fill, px(3), vertical);
+        return keyFace(fill, px(3), Math.max(0, (keyHeight - px(34)) / 2));
     }
 
-    private Drawable ripple(int fill, int horizontal, int vertical) {
+    private Drawable keyFace(int fill, int horizontal, int vertical) {
+        StateListDrawable states = new StateListDrawable();
+        int held = fill == ACCENT ? 0xff4076cf : fill == PILL ? 0xff41454c : 0xff505965;
+        states.addState(new int[]{android.R.attr.state_pressed}, rounded(held));
+        states.addState(new int[0], rounded(fill));
+        return new InsetDrawable(states, horizontal, vertical, horizontal, vertical);
+    }
+
+    private Drawable rounded(int color) {
         GradientDrawable face = new GradientDrawable();
         face.setCornerRadius(keyHeight);
-        boolean bare = fill == Color.TRANSPARENT;
-        face.setColor(bare ? Color.WHITE : fill);
-        RippleDrawable touch = new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                bare ? null : face, bare ? face : null);
-        return new InsetDrawable(touch,
-                horizontal, vertical, horizontal, vertical);
+        face.setColor(color);
+        return face;
     }
 
     private void addKey(LinearLayout parent, View view, String tag, float weight) {
         view.setTag(tag);
-        view.setBackground(ripple(Color.TRANSPARENT, 0, 0));
+        view.setBackground(keyFace(Color.TRANSPARENT, px(1), px(2)));
         view.setPadding(0, 0, 0, 0);
         view.setOnClickListener(v -> keyboard.press(tag));
+        view.setOnTouchListener(touches);
+        // Keep a useful default for accessibility services invoking long-click directly.
+        if (alternatives(view).length > 0) {
+            view.setOnLongClickListener(v -> {
+                keyboard.press(alternatives(v)[0]);
+                return true;
+            });
+        }
         parent.addView(view, parent.getOrientation() == VERTICAL ?
                 new LayoutParams(MATCH, 0, weight) : new LayoutParams(0, MATCH, weight));
     }
 
-    private final Runnable repeat = new Runnable() {
-        @Override public void run() {
-            if (repeating == null) return;
-            keyboard.press("delete");
-            if (repeating != null) postDelayed(this, 65);
-        }
-    };
-
-    private boolean handleDelete(View key, MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                cancelRepeat();
-                repeating = key;
-                key.setPressed(true);
-                key.performClick();
-                if (repeating != null) postDelayed(repeat, 385);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (event.getX() < 0 || event.getX() > key.getWidth() ||
-                        event.getY() < 0 || event.getY() > key.getHeight()) cancelRepeat();
-                break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                cancelRepeat();
-                break;
-        }
-        return true;
+    String[] alternatives(View key) {
+        Letter letter = key instanceof Letter ? (Letter) key : null;
+        String hint = letter == null ? null : letter.smile != null ? "emoji" : letter.hint;
+        return Glyphs.options((String) key.getTag(), hint, ru, upper);
     }
 
-    void cancelRepeat() {
-        removeCallbacks(repeat);
-        if (repeating != null) repeating.setPressed(false);
-        repeating = null;
+    boolean canGlide(View key) {
+        return glideEnabled && key instanceof Letter && ((Letter) key).hint != null;
+    }
+
+    int columns() { return ru ? 11 : 10; }
+
+    // Hide obscured labels as a whole, including their corner hints. Otherwise a popup
+    // over a staggered row can leave half a letter visible on either side.
+    void clearUnderPopup(Canvas canvas, Paint paint, float left, float y, float right) {
+        for (int i = 0; i < getChildCount(); i++) {
+            LinearLayout row = (LinearLayout) getChildAt(i);
+            if (y < row.getTop() || y >= row.getBottom() || row.getHeight() > keyHeight) continue;
+            if (row.getBackground() != null) {
+                paint.setColor(BAR);
+                canvas.drawRect(0, row.getTop(), getWidth(), row.getBottom(), paint);
+                return;
+            }
+            paint.setColor(BASE);
+            for (int j = 0; j < row.getChildCount(); j++) {
+                View key = row.getChildAt(j);
+                if (key.getRight() - px(2) > left && key.getLeft() + px(2) < right)
+                    canvas.drawRect(key.getLeft(), row.getTop(), key.getRight(), row.getBottom(), paint);
+            }
+        }
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        touches.draw(canvas);
+    }
+
+    void cancelTouches() {
+        touches.cancel();
     }
 
     @Override protected void onDetachedFromWindow() {
-        cancelRepeat();
+        cancelTouches();
         super.onDetachedFromWindow();
     }
-
 }
