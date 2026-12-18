@@ -1,0 +1,22 @@
+299992 unique lines
+Train and held-out chars: 10056918 68706
+step 0 held-out bits/char 6.394 elapsed 0.2
+step 100 held-out bits/char 3.2845 elapsed 2.9
+step 500 held-out bits/char 2.7358 elapsed 14.6
+step 1000 held-out bits/char 2.6162 elapsed 26.7
+step 1500 held-out bits/char 2.5529 elapsed 47.4
+step 2000 held-out bits/char 2.5044 elapsed 64.1
+step 2500 held-out bits/char 2.4809 elapsed 77.9
+step 3000 held-out bits/char 2.4632 elapsed 91.5
+step 3500 held-out bits/char 2.434 elapsed 105.7
+step 4000 held-out bits/char 2.4137 elapsed 118.0
+step 4500 held-out bits/char 2.4041 elapsed 133.0
+step 5000 held-out bits/char 2.3881 elapsed 147.9
+step 5500 held-out bits/char 2.3668 elapsed 170.5
+step 6000 held-out bits/char 2.3552 elapsed 210.3
+step 6500 held-out bits/char 2.342 elapsed 224.8
+step 7000 held-out bits/char 2.33 elapsed 240.9
+step 7500 held-out bits/char 2.321 elapsed 295.1
+step 8000 held-out bits/char 2.3121 elapsed 312.2
+step 8500 held-out bits/char 2.3068 elapsed 328.4
+step 9000 held-out bits/char 2.3064 elapsed 341.4

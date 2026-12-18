@@ -1,0 +1,7 @@
+Spell me out — third-party data
+English model and word list from makes-sense/keyboard-36kb (S0), Apache 2.0
+https://huggingface.co/makes-sense/keyboard-36kb/tree/f0d393261beae7d8d9214c6830b83f1c7a862eb0
+Changes: weights converted to SMO1, word list combined with frequency data.
+Russian weights adapted from S0 by remapping characters and fine-tuning on Tatoeba.
+Russian and English word and continuation counts derived from Tatoeba (CC BY 2.0 FR).
+See corpus.md for sources, contributors and terms.
