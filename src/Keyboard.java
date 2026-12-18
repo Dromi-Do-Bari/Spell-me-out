@@ -39,6 +39,7 @@ public final class Keyboard extends InputMethodService {
     private boolean shortcuts, numericField;
     private long lastShift;
 
+    private EditGesture edit;
     private Undo undo;
     private String noCorrection;
     private String suggestedSpace;
@@ -127,6 +128,7 @@ public final class Keyboard extends InputMethodService {
         invalidatePrediction();
         forgetEdits();
         if (panel != null) panel.cancelTouches();
+        edit = null;
         if (!worker.isShutdown()) worker.execute(() -> {
             for (Predictor model : models) if (model != null) model.clear();
         });
@@ -256,7 +258,7 @@ public final class Keyboard extends InputMethodService {
     }
 
     private void refresh() {
-        if (readingStroke != null) return;
+        if (readingStroke != null || edit != null) return;
         String text = context(getCurrentInputConnection());
         if (text == null) {
             forgetEdits();
@@ -433,6 +435,32 @@ public final class Keyboard extends InputMethodService {
         }
         clearShift();
         refresh();
+    }
+
+    void drag(boolean deleting, int steps) {
+        InputConnection editor = getCurrentInputConnection();
+        if (!active || editor == null) return;
+        if (readingStroke != null) {
+            afterStroke.add(() -> drag(deleting, steps));
+            return;
+        }
+        if (edit == null) {
+            forgetEdits();
+            invalidatePrediction();
+            edit = new EditGesture(editor, deleting, enabled);
+        }
+        if (edit.belongsTo(editor)) edit.update(steps);
+    }
+
+    void endDrag(boolean commit) {
+        if (readingStroke != null) {
+            afterStroke.add(() -> endDrag(commit));
+            return;
+        }
+        if (edit == null) return;
+        if (edit.belongsTo(getCurrentInputConnection())) edit.finish(commit && active);
+        edit = null;
+        if (active) refresh();
     }
 
     private void delete(InputConnection editor) {

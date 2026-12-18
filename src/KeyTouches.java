@@ -1,5 +1,6 @@
 package dev.spellmeout.ime;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -37,17 +38,16 @@ final class KeyTouches implements View.OnTouchListener {
         Contact contact = contacts.get(view);
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (contact != null) finish(contact);
+                if (contact != null) finish(contact, false);
                 if (overlay != null) return true;
                 contact = new Contact(view, event);
                 if (!contacts.isEmpty()) {
                     // Independent thumb taps must not be joined into a gesture.
-                    contact.glide = false;
-                    for (Contact other : contacts.values()) other.glide = false;
+                    contact.glide = contact.canDrag = false;
+                    for (Contact other : contacts.values()) other.glide = other.canDrag = false;
                 }
                 contacts.put(view, contact);
                 timer.postDelayed(contact, 125);
-                if (contact.delete) view.performClick();
                 break;
             case MotionEvent.ACTION_MOVE:
             case MotionEvent.ACTION_UP:
@@ -57,18 +57,17 @@ final class KeyTouches implements View.OnTouchListener {
                 }
                 contact.move(event.getX(), event.getY());
                 if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    finish(contact);
-                    contact.commit();
+                    finish(contact, true);
                 }
                 break;
             case MotionEvent.ACTION_CANCEL:
-                if (contact != null) finish(contact);
+                if (contact != null) finish(contact, false);
                 break;
         }
         return true;
     }
 
-    private void finish(Contact c) {
+    private void finish(Contact c, boolean release) {
         contacts.remove(c.key);
         timer.removeCallbacks(c);
         c.key.setPressed(false);
@@ -76,21 +75,17 @@ final class KeyTouches implements View.OnTouchListener {
             overlay = null;
             panel.invalidate();
         }
+        if (c.dragging) keyboard.endDrag(release && !c.cancelled);
+        else if (release) c.commit();
     }
 
     void cancel(View key) {
         Contact c = contacts.get(key);
-        if (c != null) finish(c);
+        if (c != null) finish(c, false);
     }
 
     void cancel() {
-        for (Contact c : contacts.values()) {
-            timer.removeCallbacks(c);
-            c.key.setPressed(false);
-        }
-        contacts.clear();
-        overlay = null;
-        panel.invalidate();
+        for (Contact c : contacts.values().toArray(new Contact[0])) finish(c, false);
     }
 
     void draw(Canvas canvas) {
@@ -108,7 +103,8 @@ final class KeyTouches implements View.OnTouchListener {
         final View key;
         final boolean delete;
         final float left, top, startX, startY, column;
-        boolean glide, cancelled;
+        boolean glide, cancelled, canDrag, dragging, repeating;
+        int dragSteps;
         Stroke stroke;
         Popup popup;
 
@@ -126,14 +122,17 @@ final class KeyTouches implements View.OnTouchListener {
             column = (panel.getWidth() - 2 * margin) / panel.columns();
             delete = "delete".equals(key.getTag());
             glide = panel.canGlide(key);
+            canDrag = delete || " ".equals(key.getTag());
         }
 
         @Override public void run() {
-            if (contacts.get(key) != this || cancelled || stroke != null) return;
+            if (contacts.get(key) != this || cancelled || stroke != null || dragging) return;
             if (!key.isPressed()) {
                 key.setPressed(true);
                 timer.postDelayed(this, delete ? 260 : 205);
             } else if (delete) {
+                repeating = true;
+                canDrag = false;
                 key.performClick();
                 if (contacts.get(key) == this) timer.postDelayed(this, 65);
             } else if (contacts.size() == 1) {
@@ -160,6 +159,7 @@ final class KeyTouches implements View.OnTouchListener {
                 stroke.add(x, y);
                 return;
             }
+            if (canDrag && drag(x - startX, y - startY)) return;
             float dx = (x - startX) / column, dy = (y - startY) / row;
             float distance2 = dx * dx + dy * dy;
             if (distance2 > .16f) timer.removeCallbacks(this);
@@ -168,7 +168,7 @@ final class KeyTouches implements View.OnTouchListener {
                 stroke = new Stroke(column, startX, startY);
                 overlay = this;
                 stroke.add(x, y);
-            } else if (!glide && (localX < -dp * 6 || localX > key.getWidth() + dp * 6
+            } else if (!glide && ((!canDrag && localX < -dp * 6) || localX > key.getWidth() + dp * 6
                     || localY < -dp * 6 || localY > key.getHeight() + dp * 6)) {
                 cancelled = true;
                 timer.removeCallbacks(this);
@@ -176,8 +176,27 @@ final class KeyTouches implements View.OnTouchListener {
             }
         }
 
+        private boolean drag(float dx, float dy) {
+            float distance = dx / dp;
+            if (!dragging) {
+                if (Math.abs(dy) >= Math.abs(dx)) return false;
+                if (delete ? distance > -18 : Math.abs(distance) < 9) return false;
+                dragging = true;
+                timer.removeCallbacks(this);
+                key.setPressed(true);
+                overlay = this;
+            }
+            // Count from the initial touch so returning to delete deselects every word.
+            int target = delete ? Math.max(0, Math.round(-distance / 36f)) : Math.round(distance / 12f);
+            if (target != dragSteps) {
+                dragSteps = target;
+                keyboard.drag(delete, target);
+            }
+            return true;
+        }
+
         void commit() {
-            if (cancelled || delete) return;
+            if (cancelled || repeating) return;
             if (popup != null) {
                 if (popup.selected >= 0) keyboard.press(popup.values[popup.selected]);
             } else if (stroke != null) {
@@ -234,13 +253,15 @@ final class KeyTouches implements View.OnTouchListener {
         final String[] values;
         final float left, top, cell, height, startX, startY;
         final int anchor;
+        final Bitmap background;
+        final float blurPad = 14 * dp;
         int selected;
 
         Popup(Contact touch, String[] choices) {
             int n = choices.length;
             startX = touch.startX;
             startY = touch.startY;
-            height = Math.min(42 * dp, row * .74f);
+            height = Math.min(38 * dp, row * .69f);
             cell = Math.min((panel.getWidth() - 10 * dp) / n, Math.min(46 * dp, Math.max(36 * dp, touch.column)));
             float center = touch.left + touch.key.getWidth() / 2f;
             int availableLeft = Math.max(0, (int) ((center - 5 * dp) / cell - .4f));
@@ -251,6 +272,7 @@ final class KeyTouches implements View.OnTouchListener {
             // Without a suggestion bar (such as in password fields) there may be no room above row one.
             top = touch.top < height * .7f ? touch.top + touch.key.getHeight() + 2 * dp
                     : Math.max(2 * dp, touch.top - (row + height) / 2);
+            background = backdrop(n * cell);
             values = new String[n];
             values[anchor] = choices[0];
             int i = 1;
@@ -258,6 +280,19 @@ final class KeyTouches implements View.OnTouchListener {
                 if (anchor + distance < n) values[anchor + distance] = choices[i++];
                 if (anchor - distance >= 0) values[anchor - distance] = choices[i++];
             }
+        }
+
+        // Render once to a software canvas so blur also works on hardware-accelerated Android 8.
+        private Bitmap backdrop(float width) {
+            Bitmap surface = Bitmap.createBitmap((int) Math.ceil(width + 2 * blurPad),
+                    (int) Math.ceil(height + 2 * blurPad), Bitmap.Config.ARGB_8888);
+            surface.setDensity(Bitmap.DENSITY_NONE);
+            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(0xff535960);
+            fill.setShadowLayer(9 * dp, 0, 3 * dp, 0x66000000);
+            new Canvas(surface).drawRoundRect(blurPad, blurPad, blurPad + width, blurPad + height,
+                    3 * dp, 3 * dp, fill);
+            return surface;
         }
 
         void select(float x, float y) {
@@ -274,21 +309,19 @@ final class KeyTouches implements View.OnTouchListener {
         }
 
         void draw(Canvas canvas) {
-            float right = left + values.length * cell, radius = Math.min(height / 2, dp * 15);
+            float right = left + values.length * cell;
             paint.setStyle(Paint.Style.FILL);
             panel.clearUnderPopup(canvas, paint, left, top + height / 2, right);
-            paint.setColor(0x67000000);
-            canvas.drawRoundRect(left - 3 * dp, top, right + 3 * dp, top + height + 2 * dp, radius, radius, paint);
-            paint.setColor(0xff535960);
-            canvas.drawRoundRect(left - 2 * dp, top, right + 2 * dp, top + height, radius, radius, paint);
+            canvas.drawBitmap(background, left - blurPad, top - blurPad, null);
             paint.setTextSize(Math.min(dp * 22, height * .59f));
             float baseline = top + (height - paint.ascent() - paint.descent()) / 2;
             for (int i = 0; i < values.length; i++) {
                 float cx = left + (i + .5f) * cell;
                 if (i == selected) {
                     paint.setColor(0xffa8c8ff);
-                    float r = Math.min(cell, height) * .44f;
-                    canvas.drawCircle(cx, top + height / 2, r, paint);
+                    float half = cell / 2 - 3 * dp;
+                    canvas.drawRoundRect(cx - half, top + 3 * dp, cx + half, top + height - 3 * dp,
+                            2 * dp, 2 * dp, paint);
                 }
                 paint.setColor(i == selected ? 0xff102f58 : 0xfff9faff);
                 canvas.drawText(values[i].equals("emoji") ? "☺" : values[i], cx, baseline, paint);

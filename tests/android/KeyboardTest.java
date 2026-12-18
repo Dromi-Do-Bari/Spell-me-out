@@ -7,10 +7,13 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
 import android.widget.EditText;
@@ -40,6 +43,7 @@ public class KeyboardTest {
     private View panel;
     private EditText editor;
     private int contextReads;
+    private int deleteKeyDowns;
 
     @Before public void create() {
         controller = Robolectric.buildService(Keyboard.class).create();
@@ -53,6 +57,7 @@ public class KeyboardTest {
         editor.setInputType(type);
         EditorInfo info = new EditorInfo();
         contextReads = 0;
+        deleteKeyDowns = 0;
         InputConnection connection = new InputConnectionWrapper(editor.onCreateInputConnection(info), false) {
             @Override public CharSequence getTextBeforeCursor(int length, int flags) {
                 contextReads++;
@@ -61,6 +66,20 @@ public class KeyboardTest {
             @Override public CharSequence getTextAfterCursor(int length, int flags) {
                 contextReads++;
                 return super.getTextAfterCursor(length, flags);
+            }
+            @Override public CharSequence getSelectedText(int flags) {
+                contextReads++;
+                return super.getSelectedText(flags);
+            }
+            @Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+                contextReads++;
+                return super.getExtractedText(request, flags);
+            }
+            @Override public boolean sendKeyEvent(KeyEvent event) {
+                // This EditText has no attached window to dispatch raw key events to.
+                if (event.getKeyCode() == KeyEvent.KEYCODE_DEL && event.getAction() == KeyEvent.ACTION_DOWN)
+                    deleteKeyDowns++;
+                return super.sendKeyEvent(event);
             }
         };
         // Stand in for the InputMethodManager Binder setup, not the editor or predictor.
@@ -106,6 +125,21 @@ public class KeyboardTest {
         return editor.getText().toString();
     }
 
+    private void setTextAtEnd(String text) {
+        editor.setText(text);
+        editor.setSelection(text.length());
+    }
+
+    private void assertCaret(int position) {
+        assertEquals(position, editor.getSelectionStart());
+        assertEquals(position, editor.getSelectionEnd());
+    }
+
+    private String selectedText() {
+        int a = editor.getSelectionStart(), b = editor.getSelectionEnd();
+        return text().substring(Math.min(a, b), Math.max(a, b));
+    }
+
     private Rect bounds(String tag) {
         View target = key(tag);
         Rect rect = new Rect();
@@ -147,6 +181,11 @@ public class KeyboardTest {
             x = toX;
             y = toY;
             send(MotionEvent.ACTION_MOVE);
+        }
+
+        void dragFromStart(float dp) {
+            move(start.exactCenterX() + dp * panel.getResources().getDisplayMetrics().density,
+                    start.exactCenterY());
         }
 
         void lift() {
@@ -407,6 +446,156 @@ public class KeyboardTest {
         assertEquals(0, contextReads);
         assertNull(panel.findViewWithTag("candidate0"));
         assertNotEquals("привет", text());
+    }
+
+    @Test public void spaceDragMovesImmediatelyByWholeCharactersAndReverses() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("я🙂z");
+        Finger f = new Finger(" ");
+        f.dragFromStart(-24);
+        assertCaret(1);
+        f.dragFromStart(0);
+        assertCaret(4);
+        f.lift();
+        assertEquals("я🙂z", text());
+
+        tap("lang");
+        editor.setSelection(1);
+        Finger held = new Finger(" ");
+        shadowOf(Looper.getMainLooper()).idleFor(420, TimeUnit.MILLISECONDS);
+        held.dragFromStart(24);
+        held.lift();
+        assertCaret(4);
+        assertEquals("я🙂z", text());
+        new Finger(" ").lift();
+        assertEquals("я🙂z ", text());
+    }
+
+    @Test public void deleteDragPreviewsWholeWordsAndCommitsOnlyOnLift() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("один два три");
+        Finger f = new Finger("delete");
+        assertEquals(0, deleteKeyDowns);
+        f.dragFromStart(-30);
+        assertEquals("три", selectedText());
+        f.dragFromStart(-66);
+        assertEquals("два три", selectedText());
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS);
+        assertEquals("один два три", text());
+        f.dragFromStart(-30);
+        assertEquals("три", selectedText());
+        f.lift();
+        assertEquals("один два ", text());
+        assertCaret(text().length());
+        assertEquals(0, deleteKeyDowns);
+
+        tap("lang");
+        setTextAtEnd("one two three  ");
+        Finger held = new Finger("delete");
+        shadowOf(Looper.getMainLooper()).idleFor(160, TimeUnit.MILLISECONDS);
+        held.dragFromStart(-66);
+        assertEquals("two three  ", selectedText());
+        held.lift();
+        assertEquals("one ", text());
+        assertCaret(4);
+    }
+
+    @Test public void deleteDragUndoBySlidingBackOrCancellingRestoresCaret() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("до слова после");
+        int caret = "до слова".length();
+        editor.setSelection(caret);
+        for (boolean cancel : new boolean[]{true, false}) {
+            Finger f = new Finger("delete");
+            f.dragFromStart(-30);
+            assertEquals("слова", selectedText());
+            if (cancel) f.send(MotionEvent.ACTION_CANCEL);
+            else {
+                f.dragFromStart(0);
+                f.lift();
+            }
+            assertEquals("до слова после", text());
+            assertCaret(caret);
+            assertEquals(0, deleteKeyDowns);
+        }
+    }
+
+    @Test public void deleteTapAndHoldStillSendBackspacesWithoutExtraRelease() {
+        start(InputType.TYPE_CLASS_TEXT);
+        new Finger("delete").lift();
+        assertEquals(1, deleteKeyDowns);
+        Finger held = new Finger("delete");
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS);
+        int repeats = deleteKeyDowns;
+        assertTrue(repeats > 2);
+        held.lift();
+        shadowOf(Looper.getMainLooper()).idleFor(500, TimeUnit.MILLISECONDS);
+        assertEquals(repeats, deleteKeyDowns);
+    }
+
+    @Test public void deleteGestureChecksRangeEvenWhenSelectedWordsAreIdentical() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("two two");
+        Finger f = new Finger("delete");
+        f.dragFromStart(-30);
+        assertEquals("two", selectedText());
+        editor.setSelection(0, 3);
+        f.lift();
+        assertEquals("two two", text());
+        assertEquals(0, editor.getSelectionStart());
+        assertEquals(3, editor.getSelectionEnd());
+    }
+
+    @Test public void dragUsesAbsolutePositionsInLongDocumentsAndAvoidsPartialWords() {
+        start(InputType.TYPE_CLASS_TEXT);
+        StringBuilder block = new StringBuilder();
+        for (int i = 0; i < 700; i++) block.append('а');
+        setTextAtEnd(block + " текст!");
+        Finger back = new Finger("delete");
+        back.dragFromStart(-66);
+        assertEquals("текст!", selectedText());
+        back.lift();
+        assertEquals(block + " ", text());
+        assertCaret(701);
+        Finger space = new Finger(" ");
+        space.dragFromStart(-24);
+        assertCaret(699);
+        space.send(MotionEvent.ACTION_CANCEL);
+        assertCaret(701);
+    }
+
+    @Test public void spaceAtEdgesClampsAndDoesNotSplitAccents() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("е\u0308a");
+        Finger f = new Finger(" ");
+        f.dragFromStart(-72);
+        assertCaret(0);
+        f.dragFromStart(-60);
+        assertCaret(2);
+        f.dragFromStart(48);
+        f.lift();
+        assertCaret(3);
+        assertEquals("е\u0308a", text());
+    }
+
+    @Test public void editingGesturesCannotLeakIntoOtherEditorsOrReadPasswords() {
+        start(InputType.TYPE_CLASS_TEXT);
+        setTextAtEnd("привет мир");
+        EditText first = editor;
+        new Finger("delete").dragFromStart(-30);
+        assertEquals("мир", selectedText());
+        start(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        setTextAtEnd("secret");
+        shadowOf(Looper.getMainLooper()).idleFor(500, TimeUnit.MILLISECONDS);
+        assertEquals("привет мир", first.getText().toString());
+        assertEquals("secret", text());
+        assertCaret(6);
+        for (String tag : new String[]{" ", "delete"}) {
+            Finger f = new Finger(tag);
+            f.dragFromStart(-66);
+            f.lift();
+        }
+        assertEquals(0, contextReads);
     }
 
     @Test public void bothSymbolPagesAndManualKeypadPreserveLanguage() {

@@ -10,7 +10,7 @@ else
     compiler=(javac --release 8)
 fi
 "${compiler[@]}" -proc:none -encoding UTF-8 -d "$dest" \
-    src/TinyLlama.java src/Predictor.java src/SwipeDecoder.java src/Glyphs.java tests/*.java
-for test in ModelTest PredictorTest SwipeTest GlyphTest; do
+    src/TinyLlama.java src/Predictor.java src/SwipeDecoder.java src/Glyphs.java src/WordDeletion.java tests/*.java
+for test in ModelTest PredictorTest SwipeTest GlyphTest WordDeletionTest; do
     java -cp "$dest" dev.spellmeout.ime."$test"
 done
