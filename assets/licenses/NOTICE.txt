@@ -5,3 +5,7 @@ Changes: weights converted to SMO1, word list combined with frequency data.
 Russian weights adapted from S0 by remapping characters and fine-tuning on Tatoeba.
 Russian and English word and continuation counts derived from Tatoeba (CC BY 2.0 FR).
 See corpus.md for sources, contributors and terms.
+
+Material Symbols Rounded © Google, Apache 2.0
+https://github.com/google/material-design-icons
+Icons converted to Android vector drawables with sizing and tint applied at runtime.

@@ -33,6 +33,7 @@ public final class Keyboard extends InputMethodService {
     private KeyPanel panel;
     private boolean active, enabled, selected, russian = true, shift, caps;
     private int mode, action, capMode;
+    private boolean shortcuts, numericField;
     private long lastShift;
 
     private Undo undo;
@@ -84,8 +85,9 @@ public final class Keyboard extends InputMethodService {
         shift = caps = false;
         lastShift = 0;
         int kind = info.inputType & InputType.TYPE_MASK_CLASS;
-        mode = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE ||
-                kind == InputType.TYPE_CLASS_DATETIME ? KeyPanel.NUMBERS : KeyPanel.LETTERS;
+        numericField = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE ||
+                kind == InputType.TYPE_CLASS_DATETIME;
+        mode = numericField ? KeyPanel.NUMBERS : KeyPanel.LETTERS;
         action = (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0 ?
                 info.imeOptions & EditorInfo.IME_MASK_ACTION : EditorInfo.IME_ACTION_NONE;
         render();
@@ -155,8 +157,16 @@ public final class Keyboard extends InputMethodService {
 
     private void render() {
         if (panel == null) return;
-        panel.show(russian, mode, shift, caps, enabled, action);
+        shortcuts = false;
+        panel.show(russian, mode, shift, caps, enabled, numericField, action);
         if (current != null && !current.awaitingSpace) panel.display(current.suggestions);
+    }
+
+    private void showShortcuts(boolean show) {
+        if (!enabled || shortcuts == show) return;
+        shortcuts = show;
+        panel.changeToolbar(show);
+        if (!show && current != null && !current.awaitingSpace) panel.display(current.suggestions);
     }
 
     private void invalidatePrediction() {
@@ -358,9 +368,26 @@ public final class Keyboard extends InputMethodService {
         }
     }
 
+    private int nextLayout(String key) {
+        switch (key) {
+            case "letters": return KeyPanel.LETTERS;
+            case "emoji": return KeyPanel.EMOJI;
+            case "punctuation": return KeyPanel.SYMBOLS;
+            case "keypad": return KeyPanel.NUMBERS;
+            case "numbers": return mode == KeyPanel.NUMBERS ? KeyPanel.SYMBOLS : KeyPanel.NUMBERS;
+            case "more": return mode == KeyPanel.MORE ? KeyPanel.SYMBOLS : KeyPanel.MORE;
+            default: return mode == KeyPanel.LETTERS ? KeyPanel.SYMBOLS : KeyPanel.LETTERS;
+        }
+    }
+
     void press(String key) {
         InputConnection editor = getCurrentInputConnection();
         if (!active || editor == null) return;
+        if (key.equals("menu")) {
+            showShortcuts(!shortcuts);
+            return;
+        }
+        showShortcuts(false);
         if (current != null && current.awaitingSpace) invalidatePrediction();
         switch (key) {
             case "lang":
@@ -372,10 +399,9 @@ public final class Keyboard extends InputMethodService {
                 invalidatePrediction();
                 render();
                 break;
-            case "more":
-            case "symbols":
-                mode = key.equals("more") ? (mode == KeyPanel.MORE ? KeyPanel.SYMBOLS : KeyPanel.MORE)
-                        : (mode == KeyPanel.LETTERS ? KeyPanel.SYMBOLS : KeyPanel.LETTERS);
+            case "symbols": case "more": case "numbers":
+            case "letters": case "punctuation": case "keypad": case "emoji":
+                mode = nextLayout(key);
                 shift = caps = false;
                 lastShift = 0;
                 render();

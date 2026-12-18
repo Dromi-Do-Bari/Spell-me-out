@@ -1,10 +1,12 @@
 package dev.spellmeout.ime;
 
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -14,23 +16,27 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
-/** Four rows of keys with full-width hit targets, including the visual gaps. */
+/** The visible key faces are inset, but adjacent touch targets meet at their edges. */
 final class KeyPanel extends LinearLayout {
-    static final int LETTERS = 0, SYMBOLS = 1, MORE = 2, NUMBERS = 3;
-    private static final int BASE = 0xff16191f, KEY = 0xff353942, SPECIAL = 0xff262b34;
-    private static final int INK = 0xfff4f6fb, MUTED = 0xffc7cfdf, ACCENT = 0xffa9ceff;
+    static final int LETTERS = 0, SYMBOLS = 1, MORE = 2, NUMBERS = 3, EMOJI = 4;
+    private static final int BASE = 0xff36393f, BAR = 0xff292c31, PILL = 0xff565a60;
+    private static final int INK = 0xfffdfdfd, MUTED = 0xffc7c9cd, HINT = 0xffafb1b6;
+    private static final int ACCENT = 0xff6199f5;
+    private static final int MATCH = LayoutParams.MATCH_PARENT;
     private final Keyboard keyboard;
-    private final int keyHeight;
+    private final int keyHeight, barHeight, margin;
+    private final float scale;
     private final TextView[] candidates = new TextView[3];
     private final ArrayList<TextView> letters = new ArrayList<>();
-    private Icon shiftKey;
-    private LinearLayout row;
+    private ImageView shiftKey;
     private boolean ru;
     private String enterIcon, enterLabel;
     private View repeating;
@@ -38,12 +44,17 @@ final class KeyPanel extends LinearLayout {
     KeyPanel(Keyboard keyboard) {
         super(keyboard);
         this.keyboard = keyboard;
-        int height = getResources().getConfiguration().screenHeightDp;
-        keyHeight = dp(Math.min(56, Math.max(34, height / 8)));
+        Configuration config = getResources().getConfiguration();
+        // Scale the portrait layout with the width of the phone. Cap the height
+        // in landscape or split screen so the editor still has room above it.
+        scale = Math.max(.90f, Math.min(1.05f, config.screenWidthDp / 410f));
+        keyHeight = Math.min(px(55.5f), dp(Math.max(34, config.screenHeightDp * .102f)));
+        barHeight = Math.min(px(41.8f), keyHeight);
+        margin = px(2.2f);
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         setOrientation(VERTICAL);
         setBackgroundColor(BASE);
-        setPadding(dp(3), dp(3), dp(3), dp(5));
+        setPadding(0, 0, 0, px(8));
         setMotionEventSplittingEnabled(true);
     }
 
@@ -51,111 +62,205 @@ final class KeyPanel extends LinearLayout {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    void show(boolean russian, int mode, boolean shift, boolean caps, boolean predictions, int action) {
+    private int px(float value) {
+        return dp(value * scale);
+    }
+
+    void show(boolean russian, int mode, boolean shift, boolean caps, boolean predictions,
+              boolean numericField, int action) {
         cancelRepeat();
         removeAllViews();
         letters.clear();
+        Arrays.fill(candidates, null);
         shiftKey = null;
         ru = russian;
         enterIcon = action == EditorInfo.IME_ACTION_SEARCH ? "search" :
                 action == EditorInfo.IME_ACTION_DONE ? "done" :
                 action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_GO ||
-                action == EditorInfo.IME_ACTION_SEND ? "forward" : "return";
+                action == EditorInfo.IME_ACTION_SEND ? "arrow_forward" : "keyboard_return";
         enterLabel = ru ? "Ввод" : "Enter";
-        if (predictions) suggestionBar();
-        if (mode == NUMBERS) {
-            numberRows();
-            return;
+        if (predictions) suggestionBar(false);
+        switch (mode) {
+            case LETTERS: letterRows(shift, caps); break;
+            case EMOJI: emojiRows(); break;
+            case NUMBERS: numberRows(numericField); return;
+            default: symbolRows(mode == MORE);
         }
-        if (mode == LETTERS) {
-            String[] lines = ru ? new String[]{"йцукенгшщзхъ", "фывапролджэ", "ячсмитьбюё"}
-                                : new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
-            startRow();
-            characters(lines[0], shift);
-            startRow();
-            gap(.5f);
-            characters(lines[1], shift);
-            gap(.5f);
-            startRow();
-            shiftKey = icon("shift", "shift", ru ? "Регистр" : "Shift", ru ? 1.15f : 1.5f, shift);
-            shiftKey.locked = caps;
-            characters(lines[2], shift);
-        } else {
-            startRow();
-            characters(mode == SYMBOLS ? "1234567890" : "~`|•√π÷×§∆", false);
-            startRow();
-            characters(mode == SYMBOLS ? "@#₽%&-+()" : "£€¥¢^°={}\\", false);
-            startRow();
-            text("more", mode == SYMBOLS ? "=\\<" : "123", 1.6f, SPECIAL);
-            characters(mode == SYMBOLS ? "!?/'\":;" : "_$<>[]*", false);
-        }
-        icon("delete", "delete", ru ? "Удалить" : "Delete", ru && mode == LETTERS ? 1.15f : 1.5f, false);
-        startRow();
-        text("symbols", mode == LETTERS ? "?123" : ru ? "АБВ" : "ABC", 1.65f, SPECIAL);
-        text("lang", ru ? "EN" : "RU", 1.25f, SPECIAL).setOnLongClickListener(v -> {
-            keyboard.showPicker();
-            return true;
-        });
-        text(",", ",", 1, KEY).setOnLongClickListener(v -> {
-            keyboard.press("'");
-            return true;
-        });
-        TextView space = text(" ", ru ? "Русский" : "English", 3.9f, KEY);
-        space.setContentDescription(ru ? "Пробел" : "Space");
-        text(".", ".", 1, KEY);
-        icon("enter", enterIcon, enterLabel, 1.65f, true);
+        bottomRow(mode);
     }
 
-    private void numberRows() {
-        for (String line : new String[]{"123-", "456+", "789/", ",0."}) {
-            startRow();
-            characters(line, false);
-            switch (line.charAt(0)) {
-                case '1': icon("delete", "delete", ru ? "Удалить" : "Delete", 1.3f, false); break;
-                case '4': text(":", ":", 1.3f, SPECIAL); break;
-                case '7': text("#", "#", 1.3f, SPECIAL); break;
-                default:
-                    text("*", "*", 1, KEY);
-                    icon("enter", enterIcon, enterLabel, 1.3f, true);
-            }
-        }
-    }
-
-    private void startRow() {
-        row = new LinearLayout(keyboard);
+    private LinearLayout row() {
+        LinearLayout row = new LinearLayout(keyboard);
         row.setMotionEventSplittingEnabled(true);
-        addView(row, LayoutParams.MATCH_PARENT, keyHeight);
+        row.setPadding(margin, 0, margin, 0);
+        addView(row, MATCH, keyHeight);
+        return row;
     }
 
-    private void gap(float width) {
-        row.addView(new View(keyboard), new LayoutParams(0, LayoutParams.MATCH_PARENT, width));
-    }
-
-    private void suggestionBar() {
-        row = new LinearLayout(keyboard);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        addView(row, LayoutParams.MATCH_PARENT, Math.min(dp(44), keyHeight));
-        for (int i = 0; i < candidates.length; i++) {
-            if (i > 0) {
-                View line = new View(keyboard);
-                line.setBackgroundColor(0xff3d414b);
-                row.addView(line, dp(1), dp(18));
-            }
-            final int index = i;
-            TextView word = candidates[i] = new TextView(keyboard);
-            word.setTag("candidate" + i);
-            word.setGravity(Gravity.CENTER);
-            word.setSingleLine(true);
-            word.setHorizontallyScrolling(false);
-            word.setEllipsize(TextUtils.TruncateAt.END);
-            word.setPadding(dp(5), 0, dp(5), 0);
-            word.setTextColor(i == 0 ? ACCENT : INK);
-            word.setAutoSizeTextTypeUniformWithConfiguration(11, 17, 1, TypedValue.COMPLEX_UNIT_DIP);
-            word.setOnClickListener(v -> keyboard.accept(index));
-            word.setBackground(background(BASE));
-            word.setEnabled(false);
-            row.addView(word, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+    private void letterRows(boolean shift, boolean caps) {
+        LinearLayout first = row();
+        LinearLayout second = row();
+        LinearLayout third = row();
+        float side = ru ? 1f : 1.5f;
+        shiftKey = icon(third, "shift", "shift", ru ? "Регистр" : "Shift", side, 26);
+        if (ru) {
+            characters(first, "йцукенгшщзх", "1234ё67890/");
+            characters(second, "фывапролджэ", "@#₽_&-+()\\=");
+            characters(third, "ячсмитьбю", "*\"':;!ъ?%");
+        } else {
+            characters(first, "qwertyuiop", "1234567890");
+            gap(second, .5f);
+            characters(second, "asdfghjkl", "@#$_&-+()");
+            gap(second, .5f);
+            characters(third, "zxcvbnm", "*\"':;!?");
         }
+        delete(third, side);
+        changeCase(shift, caps);
+    }
+
+    private void symbolRows(boolean more) {
+        characters(row(), more ? "~`|•√π÷×§∆" : "1234567890", null);
+        characters(row(), more ? (ru ? "£€$¢^°={}\\" : "£€₽¢^°={}\\")
+                : (ru ? "@#₽_&-+()/" : "@#$_&-+()/"), null);
+        LinearLayout third = row();
+        label(third, "more", more ? "?123" : "=\\<", 1.5f, 14, MUTED);
+        characters(third, more ? "%©®<>[]" : "*\"':;!?", null);
+        delete(third, 1.5f);
+    }
+
+    private void emojiRows() {
+        // A small fixed palette. No recent-items store or clipboard.
+        for (String line : new String[]{"🙂😀😄😂🤣😊😉😍", "😎🤔🙃😅😭😢😮😡", "👍👎👌🙏👏🔥🎉💙"}) {
+            LinearLayout row = row();
+            for (int i = 0; i < line.length();) {
+                int next = line.offsetByCodePoints(i, 1);
+                String emoji = line.substring(i, next);
+                label(row, emoji, emoji, 1, 21, INK);
+                i = next;
+            }
+        }
+    }
+
+    private void bottomRow(int mode) {
+        LinearLayout row = row();
+        switchKey(row, mode == LETTERS);
+        if (mode == LETTERS) {
+            Letter comma = new Letter(",", null);
+            comma.smile = drawable("sentiment_satisfied", MUTED);
+            comma.setOnLongClickListener(v -> { keyboard.press("emoji"); return true; });
+            addKey(row, comma, ",", 1);
+            icon(row, "lang", "language", ru ? "English" : "Русский", 1, 19.5f)
+                    .setOnLongClickListener(v -> { keyboard.showPicker(); return true; });
+        } else {
+            label(row, ",", ",", 1, 21, INK);
+            if (mode == EMOJI) {
+                delete(row, 1);
+            } else {
+                TextView pad = label(row, "numbers", "1 2\n3 4", 1, 10.5f, MUTED);
+                pad.setSingleLine(false);
+                pad.setLines(2);
+                pad.setLineSpacing(0, .90f);
+                pad.setContentDescription(ru ? "Цифровая панель" : "Number pad");
+            }
+        }
+        TextView space = label(row, " ", ru ? "Русский" : "QWERTY", 4, 10.5f, INK);
+        space.setContentDescription(ru ? "Пробел" : "Space");
+        space.setBackground(pill(PILL));
+        label(row, ".", ".", 1, 21, INK);
+        enter(row);
+    }
+
+    private void switchKey(LinearLayout row, boolean letters) {
+        TextView mode = label(row, "symbols", letters ? "?123" : ru ? "АБВ" : "ABC", 1.5f, 14, MUTED);
+        mode.setBackground(pill(PILL));
+    }
+
+    private void numberRows(boolean numericField) {
+        LinearLayout pad = new LinearLayout(keyboard);
+        pad.setPadding(margin, 0, margin, 0);
+        addView(pad, MATCH, keyHeight * 3);
+        LinearLayout left = column(pad, 1.5f);
+        String ops = "+-*/";
+        for (int i = 0; i < ops.length(); i++) {
+            String op = ops.substring(i, i + 1);
+            label(left, op, op, 1, 14, MUTED).setPadding(0, px(10), 0, 0);
+        }
+        divider(pad, keyHeight * 3 - px(16));
+        LinearLayout digits = column(pad, 7);
+        for (String group : new String[]{"123", "456", "789"}) {
+            LinearLayout row = new LinearLayout(keyboard);
+            digits.addView(row, MATCH, keyHeight);
+            for (int i = 0; i < 3; i++) {
+                String n = group.substring(i, i + 1);
+                label(row, n, n, 1, 23.5f, INK).setPadding(0, px(12), 0, 0);
+            }
+        }
+        divider(pad, keyHeight * 3 - px(16));
+        LinearLayout right = column(pad, 1.5f);
+        label(right, "%", "%", 1, 17, MUTED).setPadding(0, px(12), 0, 0);
+        icon(right, " ", "space_bar", ru ? "Пробел" : "Space", 1, 19);
+        delete(right, 1);
+        LinearLayout bottom = row();
+        if (numericField) label(bottom, "#", "#", 1.5f, 18, MUTED);
+        else switchKey(bottom, false);
+        label(bottom, ",", ",", 1, 21, INK);
+        if (numericField) label(bottom, ":", ":", 1.15f, 18, MUTED);
+        else label(bottom, "numbers", "!?#", 1.15f, 14, MUTED);
+        label(bottom, "0", "0", 2.7f, 23.5f, INK);
+        label(bottom, "=", "=", 1.15f, 17, MUTED);
+        label(bottom, ".", ".", 1, 21, INK);
+        enter(bottom);
+    }
+
+    private LinearLayout column(LinearLayout parent, float weight) {
+        LinearLayout column = new LinearLayout(keyboard);
+        column.setOrientation(VERTICAL);
+        parent.addView(column, new LayoutParams(0, MATCH, weight));
+        return column;
+    }
+
+    private void divider(LinearLayout parent, int height) {
+        View line = new View(keyboard);
+        line.setBackgroundColor(0x20ffffff);
+        LayoutParams size = new LayoutParams(dp(.8f), height);
+        size.gravity = Gravity.CENTER_VERTICAL;
+        parent.addView(line, size);
+    }
+
+    // Replace just the toolbar so fingers on other keys keep their touch targets.
+    void changeToolbar(boolean shortcuts) {
+        removeViewAt(0);
+        Arrays.fill(candidates, null);
+        suggestionBar(shortcuts);
+    }
+
+    private void suggestionBar(boolean shortcuts) {
+        LinearLayout bar = new LinearLayout(keyboard);
+        bar.setBackgroundColor(BAR);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        addView(bar, 0, new LayoutParams(MATCH, barHeight));
+        icon(bar, "menu", "grid_view_filled", ru ? "Раскладки" : "Layouts", 1.06f, 20)
+                .setColorFilter(shortcuts ? ACCENT : HINT);
+        if (shortcuts) {
+            label(bar, "letters", ru ? "АБВ" : "ABC", 2, 14, MUTED);
+            label(bar, "punctuation", "?123", 2, 14, MUTED);
+            label(bar, "keypad", "123", 2, 14, MUTED);
+            icon(bar, "emoji", "sentiment_satisfied", ru ? "Эмодзи" : "Emoji", 2, 20);
+        } else {
+            for (int i = 0; i < candidates.length; i++) {
+                if (i > 0) divider(bar, px(22));
+                final int index = i;
+                TextView word = label(bar, "candidate" + i, "", i == 1 ? 2.86f : 2.5f, 15, 0xffd0d2d5);
+                word.setTypeface(Typeface.DEFAULT);
+                word.setEllipsize(TextUtils.TruncateAt.END);
+                word.setPadding(px(4), 0, px(4), 0);
+                word.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, TypedValue.COMPLEX_UNIT_DIP);
+                word.setOnClickListener(v -> keyboard.accept(index));
+                word.setEnabled(false);
+                candidates[i] = word;
+            }
+        }
+        gap(bar, 1.06f);
     }
 
     void display(String[] words) {
@@ -167,11 +272,52 @@ final class KeyPanel extends LinearLayout {
         }
     }
 
-    private void characters(String line, boolean capital) {
+    private void gap(LinearLayout parent, float weight) {
+        parent.addView(new View(keyboard), new LayoutParams(0, MATCH, weight));
+    }
+
+    private void characters(LinearLayout row, String line, String hints) {
         for (int i = 0; i < line.length(); ++i) {
             String key = line.substring(i, i + 1);
-            TextView view = text(key, capital ? key.toUpperCase(Locale.ROOT) : key, 1f, KEY);
-            if (Character.isLetter(line.charAt(i))) letters.add(view);
+            String alt = hints == null ? null : hints.substring(i, i + 1);
+            Letter view = new Letter(key, alt);
+            if (alt != null) {
+                letters.add(view);
+                view.setOnLongClickListener(v -> { keyboard.press(alt); return true; });
+            }
+            addKey(row, view, key, 1);
+        }
+    }
+
+    private final class Letter extends TextView {
+        final String hint;
+        final Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Drawable smile;
+
+        Letter(String key, String hint) {
+            super(keyboard);
+            this.hint = hint;
+            setText(key);
+            setGravity(Gravity.CENTER);
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, px(21.5f));
+            setIncludeFontPadding(false);
+            setTextColor(INK);
+            small.setColor(HINT);
+            small.setTextAlign(Paint.Align.CENTER);
+            small.setTextSize(px(10));
+            small.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (smile != null) {
+                int r = px(6), x = getWidth() / 2, y = getHeight() / 2 - px(8);
+                smile.setBounds(x - r, y - r, x + r, y + r);
+                smile.draw(canvas);
+                canvas.translate(0, -px(1));
+            }
+            super.onDraw(canvas);
+            if (hint != null) canvas.drawText(hint, getWidth() * .81f,
+                    getHeight() * .25f - (small.ascent() + small.descent()) / 2, small);
         }
     }
 
@@ -182,47 +328,84 @@ final class KeyPanel extends LinearLayout {
             String key = (String) view.getTag();
             view.setText(shift ? key.toUpperCase(Locale.ROOT) : key);
         }
-        shiftKey.locked = caps;
-        shiftKey.stroke.setColor(shift ? BASE : INK);
-        shiftKey.setBackground(background(shift ? ACCENT : SPECIAL));
+        shiftKey.setImageDrawable(drawable(caps ? "keyboard_capslock" : shift ? "shift_filled" : "shift",
+                shift ? ACCENT : MUTED));
     }
 
-    private TextView text(String tag, String label, float width, int color) {
+    private TextView label(LinearLayout parent, String tag, String label, float width, float size, int color) {
         TextView view = new TextView(keyboard);
         view.setText(label);
         view.setGravity(Gravity.CENTER);
         view.setSingleLine();
+        view.setIncludeFontPadding(false);
         view.setHorizontallyScrolling(false);
-        view.setTextColor(color == SPECIAL || tag.equals(" ") ? MUTED : INK);
-        if (label.length() > 1) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        int size = label.length() > 1 ? 14 : 22;
-        view.setAutoSizeTextTypeUniformWithConfiguration(10, size, 1, TypedValue.COMPLEX_UNIT_DIP);
-        addKey(view, tag, width, color);
+        view.setTextColor(color);
+        if (label.length() > 1 && !tag.equals(" ")) {
+            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        }
+        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(size));
+        addKey(parent, view, tag, width);
         return view;
     }
 
-    private Icon icon(String tag, String shape, String description, float width, boolean accent) {
-        Icon view = new Icon(shape, accent ? BASE : INK);
+    private Drawable drawable(String name, int color) {
+        int id = getResources().getIdentifier("ic_" + name, "drawable", keyboard.getPackageName());
+        Drawable drawable = keyboard.getDrawable(id).mutate();
+        drawable.setTint(color);
+        return drawable;
+    }
+
+    private ImageView icon(LinearLayout parent, String tag, String shape, String description,
+                           float weight, float size) {
+        ImageView view = new ImageView(keyboard);
         view.setContentDescription(description);
-        addKey(view, tag, width, accent ? ACCENT : SPECIAL);
-        if (tag.equals("delete")) view.setOnTouchListener(this::handleDelete);
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        view.setImageDrawable(drawable(shape, MUTED));
+        addKey(parent, view, tag, weight);
+        // Preserve the full touch area while sizing just the icon.
+        int height = parent.getLayoutParams().height;
+        int inset = Math.max(0, ((height > 0 ? height : keyHeight) - px(size)) / 2);
+        int offset = parent.getOrientation() == VERTICAL ? Math.min(px(6), inset) : 0;
+        view.setPadding(0, inset + offset, 0, inset - offset);
         return view;
     }
 
-    private InsetDrawable background(int color) {
-        GradientDrawable face = new GradientDrawable();
-        face.setCornerRadius(dp(7));
-        face.setColor(color);
-        RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(0x55ffffff), face, null);
-        return new InsetDrawable(ripple, dp(2), dp(3), dp(2), dp(3));
+    private void delete(LinearLayout parent, float width) {
+        icon(parent, "delete", "backspace", ru ? "Удалить" : "Delete", width, 24)
+                .setOnTouchListener(this::handleDelete);
     }
 
-    private void addKey(View view, String tag, float width, int color) {
+    private void enter(LinearLayout parent) {
+        ImageView enter = icon(parent, "enter", enterIcon, enterLabel, 1.5f, 24);
+        enter.setColorFilter(INK);
+        int inset = enter.getPaddingTop();
+        enter.setBackground(pill(ACCENT));
+        enter.setPadding(0, inset, 0, inset);
+    }
+
+    private Drawable pill(int fill) {
+        int vertical = Math.max(0, (keyHeight - px(34)) / 2);
+        return ripple(fill, px(3), vertical);
+    }
+
+    private Drawable ripple(int fill, int horizontal, int vertical) {
+        GradientDrawable face = new GradientDrawable();
+        face.setCornerRadius(keyHeight);
+        boolean bare = fill == Color.TRANSPARENT;
+        face.setColor(bare ? Color.WHITE : fill);
+        RippleDrawable touch = new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                bare ? null : face, bare ? face : null);
+        return new InsetDrawable(touch,
+                horizontal, vertical, horizontal, vertical);
+    }
+
+    private void addKey(LinearLayout parent, View view, String tag, float weight) {
         view.setTag(tag);
-        view.setBackground(background(color));
+        view.setBackground(ripple(Color.TRANSPARENT, 0, 0));
         view.setPadding(0, 0, 0, 0);
         view.setOnClickListener(v -> keyboard.press(tag));
-        row.addView(view, new LayoutParams(0, LayoutParams.MATCH_PARENT, width));
+        parent.addView(view, parent.getOrientation() == VERTICAL ?
+                new LayoutParams(MATCH, 0, weight) : new LayoutParams(0, MATCH, weight));
     }
 
     private final Runnable repeat = new Runnable() {
@@ -265,54 +448,4 @@ final class KeyPanel extends LinearLayout {
         super.onDetachedFromWindow();
     }
 
-    /** Draw controls ourselves so even fonts without keyboard symbols work. */
-    private final class Icon extends View {
-        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private boolean locked;
-
-        Icon(String shape, int color) {
-            super(keyboard);
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(1.8f);
-            stroke.setColor(color);
-            stroke.setStrokeCap(Paint.Cap.ROUND);
-            stroke.setStrokeJoin(Paint.Join.ROUND);
-            switch (shape) {
-                case "delete":
-                    path.moveTo(2, 12); path.lineTo(8, 4.5f); path.lineTo(22, 4.5f);
-                    path.lineTo(22, 19.5f); path.lineTo(8, 19.5f); path.close();
-                    path.moveTo(12, 9.5f); path.lineTo(17, 14.5f);
-                    path.moveTo(17, 9.5f); path.lineTo(12, 14.5f);
-                    break;
-                case "shift":
-                    path.moveTo(12, 3); path.lineTo(3, 13); path.lineTo(8, 13);
-                    path.lineTo(8, 18); path.lineTo(16, 18); path.lineTo(16, 13);
-                    path.lineTo(21, 13); path.close();
-                    break;
-                case "search":
-                    path.addCircle(10, 10, 6.5f, Path.Direction.CW);
-                    path.moveTo(15, 15); path.lineTo(21, 21);
-                    break;
-                case "done":
-                    path.moveTo(4, 12); path.lineTo(10, 18); path.lineTo(20, 6);
-                    break;
-                case "forward":
-                    path.moveTo(4, 12); path.lineTo(20, 12);
-                    path.moveTo(14, 6); path.lineTo(20, 12); path.lineTo(14, 18);
-                    break;
-                default:
-                    path.moveTo(20, 5); path.lineTo(20, 14); path.lineTo(4, 14);
-                    path.moveTo(9, 9); path.lineTo(4, 14); path.lineTo(9, 19);
-            }
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            float scale = Math.min(dp(24), Math.min(getWidth(), getHeight()) * .8f) / 24f;
-            canvas.translate(getWidth() / 2f - 12 * scale, getHeight() / 2f - 12 * scale);
-            canvas.scale(scale, scale);
-            canvas.drawPath(path, stroke);
-            if (locked) canvas.drawLine(8, 21, 16, 21, stroke);
-        }
-    }
 }

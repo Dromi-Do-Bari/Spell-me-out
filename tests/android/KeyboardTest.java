@@ -49,6 +49,10 @@ public class KeyboardTest {
                 contextReads++;
                 return super.getTextBeforeCursor(length, flags);
             }
+            @Override public CharSequence getTextAfterCursor(int length, int flags) {
+                contextReads++;
+                return super.getTextAfterCursor(length, flags);
+            }
         };
         // Stand in for the InputMethodManager Binder setup, not the editor or predictor.
         ReflectionHelpers.setField(ime, "mStartedInputConnection", connection);
@@ -68,11 +72,20 @@ public class KeyboardTest {
         controller.destroy();
     }
 
-    private void tap(String key) {
+    private View key(String key) {
         View view = panel.findViewWithTag(key);
         assertNotNull("Missing key: " + key, view);
         assertTrue("Disabled key: " + key, view.isEnabled());
-        assertTrue("No click handler for " + key, view.performClick());
+        return view;
+    }
+
+    private void tap(String key) {
+        assertTrue("No click handler for " + key, key(key).performClick());
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private void hold(String key) {
+        assertTrue("No long click handler for " + key, key(key).performLongClick());
         shadowOf(Looper.getMainLooper()).idle();
     }
 
@@ -150,7 +163,8 @@ public class KeyboardTest {
     @Test public void shiftReturnsToLowercaseAndSymbolsRoundTrip() {
         start(InputType.TYPE_CLASS_TEXT);
         tap("shift");
-        type("ёж");
+        hold("е");
+        tap("ж");
         tap("symbols");
         type("!?");
         tap("symbols");
@@ -158,6 +172,79 @@ public class KeyboardTest {
         tap("shift");
         type("hi");
         assertEquals("Ёж!?Hi", text());
+    }
+
+    @Test public void russianLettersAndLongPressAlternates() {
+        start(InputType.TYPE_CLASS_TEXT);
+        assertNull(panel.findViewWithTag("ё"));
+        assertNull(panel.findViewWithTag("ъ"));
+        tap("с");
+        hold("ь");
+        type("ел орех и м");
+        hold("е");
+        tap("д");
+        assertEquals("съел орех и мёд", text());
+    }
+
+    @Test public void longPressTypesOnlyTheAlternateOnBothLayouts() {
+        start(InputType.TYPE_CLASS_TEXT);
+        for (char letter : "йцукенгшщз".toCharArray()) hold(String.valueOf(letter));
+        assertEquals("1234ё67890", text());
+        tap("lang");
+        for (char letter : "qwertyuiop".toCharArray()) hold(String.valueOf(letter));
+        hold("a");
+        hold("z");
+        assertEquals("1234ё678901234567890@*", text());
+    }
+
+    @Test public void bothSymbolPagesAndManualKeypadPreserveLanguage() {
+        start(InputType.TYPE_CLASS_TEXT);
+        tap("lang");
+        type("ok");
+        tap("symbols");
+        tap("1");
+        tap("more");
+        tap("~");
+        tap("more");
+        tap("numbers");
+        assertNull(panel.findViewWithTag("more"));
+        type("230");
+        tap("numbers");
+        key("more");
+        tap("symbols");
+        type("go");
+        assertEquals("ok1~230go", text());
+    }
+
+    @Test public void menuAndEmojiPickerReturnToLetters() {
+        start(InputType.TYPE_CLASS_TEXT);
+        tap("menu");
+        tap("menu");
+        type("да,");
+        hold(",");
+        tap("🙂");
+        tap("symbols");
+        type("нет");
+        assertEquals("да,🙂нет", text());
+    }
+
+    @Test public void shortcutsSwitchLayoutsAndGetOutOfTheWayWhenTyping() {
+        start(InputType.TYPE_CLASS_TEXT);
+        tap("menu");
+        tap("keypad");
+        tap("9");
+        tap("menu");
+        tap("punctuation");
+        tap("!");
+        tap("menu");
+        tap("letters");
+        View letter = key("я");
+        tap("menu");
+        assertNull(panel.findViewWithTag("candidate0"));
+        tap("я");
+        assertNotNull(panel.findViewWithTag("candidate0"));
+        assertSame(letter, key("я"));
+        assertEquals("9!я", text());
     }
 
     @Test public void earlySpaceWhileModelLoads() throws Exception {
@@ -181,7 +268,13 @@ public class KeyboardTest {
         type("hlelo ");
         assertEquals("hlelo ", text());
         assertEquals(0, contextReads);
+        start(InputType.TYPE_CLASS_NUMBER);
+        assertNull(panel.findViewWithTag("candidate0"));
+        type("2048");
+        assertEquals("2048", text());
+        assertEquals(0, contextReads);
         start(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        assertNull(panel.findViewWithTag("candidate0"));
         type("1307");
         assertEquals("1307", text());
         assertEquals(0, contextReads);
