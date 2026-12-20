@@ -32,7 +32,11 @@ final class KeyPanel extends LinearLayout {
     private final Keyboard keyboard;
     private final int keyHeight, barHeight, margin;
     private final float scale;
-    private final TextView[] candidates = new TextView[3];
+    private static final int VISIBLE_WORDS = 3;
+    private final TextView[] candidates = new TextView[Predictor.MAX_SUGGESTIONS];
+    private String[] offered;
+    private ImageView expand;
+    private LinearLayout grid;
     private final ArrayList<TextView> letters = new ArrayList<>();
     private ImageView shiftKey;
     private boolean ru;
@@ -70,6 +74,9 @@ final class KeyPanel extends LinearLayout {
               boolean numericField, int action) {
         cancelTouches();
         removeAllViews();
+        grid = null;
+        expand = null;
+        offered = null;
         glideEnabled = predictions && mode == LETTERS;
         upper = shift;
         letters.clear();
@@ -230,6 +237,8 @@ final class KeyPanel extends LinearLayout {
 
     // Replace just the toolbar so fingers on other keys keep their touch targets.
     void changeToolbar(boolean shortcuts) {
+        collapseCandidates();
+        expand = null;
         LinearLayout bar = (LinearLayout) getChildAt(0);
         for (int i = 0; i < bar.getChildCount(); i++) touches.cancel(bar.getChildAt(i));
         removeViewAt(0);
@@ -249,25 +258,90 @@ final class KeyPanel extends LinearLayout {
             label(bar, "punctuation", "?123", 2, 14, MUTED);
             label(bar, "keypad", "123", 2, 14, MUTED);
             icon(bar, "emoji", "sentiment_satisfied", ru ? "Эмодзи" : "Emoji", 2, 20);
-        } else {
-            for (int i = 0; i < candidates.length; i++) {
-                if (i > 0) divider(bar, px(22));
-                final int index = i;
-                TextView word = label(bar, "candidate" + i, "", i == 1 ? 2.86f : 2.5f, 15, 0xffd0d2d5);
-                word.setTypeface(Typeface.DEFAULT);
-                word.setEllipsize(TextUtils.TruncateAt.END);
-                word.setPadding(px(4), 0, px(4), 0);
-                word.setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, TypedValue.COMPLEX_UNIT_DIP);
-                word.setOnClickListener(v -> keyboard.accept(index));
-                word.setEnabled(false);
-                candidates[i] = word;
+            gap(bar, 1.06f);
+            return;
+        }
+        for (int i = 0; i < VISIBLE_WORDS; i++) {
+            if (i > 0) divider(bar, px(22));
+            candidates[i] = candidate(bar, i, i == 1 ? 2.86f : 2.5f);
+        }
+        expand = icon(bar, "expandCandidates", "expand", "", 1.06f, 22);
+        expand.setOnClickListener(v -> {
+            if (v != expand || !v.isEnabled()) return;
+            if (grid == null) expandCandidates();
+            else collapseCandidates();
+        });
+        updateToggle();
+    }
+
+    private TextView candidate(LinearLayout row, int index, float weight) {
+        boolean top = index < VISIBLE_WORDS;
+        TextView word = label(row, "candidate" + index, "", weight, 15, top ? 0xffd0d2d5 : INK);
+        word.setTypeface(Typeface.DEFAULT);
+        word.setEllipsize(TextUtils.TruncateAt.END);
+        word.setPadding(px(4), 0, px(4), 0);
+        word.setAutoSizeTextTypeUniformWithConfiguration(10, top ? 15 : 16, 1, TypedValue.COMPLEX_UNIT_DIP);
+        word.setOnClickListener(v -> {
+            if (candidates[index] == v && v.isEnabled()) keyboard.accept(index);
+        });
+        word.setEnabled(false);
+        return word;
+    }
+
+    private void updateToggle() {
+        if (expand == null) return;
+        boolean more = offered != null && offered.length > VISIBLE_WORDS;
+        if (!more) touches.cancel(expand);
+        expand.setEnabled(more);
+        expand.setVisibility(more ? VISIBLE : INVISIBLE);
+        expand.setRotation(grid == null ? 0 : 180);
+        expand.setColorFilter(grid == null ? MUTED : ACCENT);
+        expand.setContentDescription(grid == null ? (ru ? "Ещё подсказки" : "More suggestions")
+                : (ru ? "Свернуть подсказки" : "Collapse suggestions"));
+    }
+
+    private void expandCandidates() {
+        if (offered == null || offered.length <= VISIBLE_WORDS) return;
+        cancelTouches();
+        // Keep the suggestion strip and bottom controls fixed, with no resize of the IME window.
+        for (int i = 1; i < getChildCount() - 1; i++) getChildAt(i).setVisibility(GONE);
+        grid = new LinearLayout(keyboard);
+        grid.setOrientation(VERTICAL);
+        addView(grid, 1, new LayoutParams(MATCH, keyHeight * 3));
+        int extra = offered.length - VISIBLE_WORDS;
+        int rows = Math.min(3, extra);
+        int index = VISIBLE_WORDS;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout row = new LinearLayout(keyboard);
+            grid.addView(row, new LayoutParams(MATCH, 0, 1));
+            int columns = (offered.length - index + rows - r - 1) / (rows - r);
+            for (int c = 0; c < columns; c++) {
+                if (c > 0) divider(row, Math.min(px(24), keyHeight / 2));
+                TextView word = candidate(row, index, 1);
+                word.setText(offered[index]);
+                word.setEnabled(true);
+                candidates[index++] = word;
             }
         }
-        gap(bar, 1.06f);
+        updateToggle();
+    }
+
+    void collapseCandidates() {
+        if (grid == null) return;
+        for (int i = VISIBLE_WORDS; i < candidates.length; i++) {
+            if (candidates[i] != null) touches.cancel(candidates[i]);
+            candidates[i] = null;
+        }
+        removeView(grid);
+        grid = null;
+        for (int i = 1; i < getChildCount() - 1; i++) getChildAt(i).setVisibility(VISIBLE);
+        updateToggle();
     }
 
     void display(String[] words) {
-        for (int i = 0; i < candidates.length; i++) {
+        if (words != offered) collapseCandidates();
+        offered = words;
+        for (int i = 0; i < VISIBLE_WORDS; i++) {
             if (candidates[i] == null) continue;
             boolean available = words != null && i < words.length;
             String next = available ? words[i] : "";
@@ -275,6 +349,7 @@ final class KeyPanel extends LinearLayout {
             candidates[i].setText(next);
             candidates[i].setEnabled(available);
         }
+        updateToggle();
     }
 
     private void gap(LinearLayout parent, float weight) {
@@ -438,7 +513,15 @@ final class KeyPanel extends LinearLayout {
     void clearUnderPopup(Canvas canvas, Paint paint, float left, float y, float right) {
         for (int i = 0; i < getChildCount(); i++) {
             LinearLayout row = (LinearLayout) getChildAt(i);
-            if (y < row.getTop() || y >= row.getBottom() || row.getHeight() > keyHeight) continue;
+            if (row.getVisibility() != VISIBLE || y < row.getTop() || y >= row.getBottom()) continue;
+            if (row == grid) {
+                // Only bottom-row punctuation can open a popup while suggestions are expanded.
+                View last = grid.getChildAt(grid.getChildCount() - 1);
+                paint.setColor(BASE);
+                canvas.drawRect(0, grid.getTop() + last.getTop(), getWidth(), grid.getBottom(), paint);
+                return;
+            }
+            if (row.getHeight() > keyHeight) continue;
             if (row.getBackground() != null) {
                 paint.setColor(BAR);
                 canvas.drawRect(0, row.getTop(), getWidth(), row.getBottom(), paint);

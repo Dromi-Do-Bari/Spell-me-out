@@ -97,8 +97,46 @@ internet''',
 }
 
 
+# Mobile vocabulary underrepresented in the translation sample. Supply a
+# small prior for manual suggestions, below the automatic correction threshold.
+MOBILE = {
+    'ru': """подсказка подсказки подсказке подсказку подсказок подсказками подсказках
+        опечатка опечатки опечатку опечаток опечаткой опечатками правописание
+        автозамена автозамены автозамену автокоррекция автокоррекции автокоррекцию
+        автодополнение автодополнения автоподбор исправление исправления исправлений
+        орфография орфографии пунктуация пунктуации словарь словари словаря словаре
+        словарю словарях словарный сочетание сочетания варианты вариантов
+        курсор курсора курсором курсору выделение выделения выделить выделенный
+        выделенные удаление удаления удалить перемещение перемещения
+        раскладка раскладки раскладку раскладке раскладок клавиатура клавиатурой
+        клавиатуры клавиатуре клавиатуру клавиша клавиши клавишу клавиш клавишей
+        нажатие нажатия нажатии нажатий нажатиями зажатие зажатии удержание удержании
+        ввод ввода вводить жест жесты жестов жестом свайп свайпы свайпом свайпа свайпов
+        пробел пробелы пробела пробелом пробелу пробелов запятая запятой запятую
+        регистр заглавные прописные строчные глиф глифы глифов символы символов
+        эмодзи смайлик смайлики стикер стикеры стикеров стикерами
+        интерфейс интерфейса обводка обводки анимация анимации скругление скругления
+        всплывающее всплывающий отображение отображается шрифт шрифта шрифты
+        телефон смартфон смартфона смартфоне экран экрана экране скриншот скриншоты
+        приложение приложения приложении приложений обновление обновления обновить
+        настройки настройках уведомление уведомления уведомлений мессенджер мессенджере
+        чат чате чатах переписка переписке сообщения сообщений отправить отправлено
+        скачать скачал скачала загрузка установить установил установила ссылка ссылку
+        офлайн онлайн нейросеть нейросети модель модели андроиде прошивка прошивки""",
+    'en': """suggestion suggestions suggested misspelling misspellings misspelled
+        autocorrect autocorrection autocomplete autocompletion predictive
+        spelling correction corrections corrected typo typos punctuation
+        keyboard keyboards keycaps layout layouts keypress keystroke keystrokes
+        cursor backspace spacebar uppercase lowercase selection swipe swipes swiping
+        gesture gestures typing tapped tapping popup popups glyph glyphs
+        emoji emojis smiley stickers clipboard smartphone touchscreen
+        screenshots screenshot offline messaging messenger notification notifications
+        app apps upload download downloaded settings android update updates""",
+}
+
+
 # Protect shortened names / fragments even when they are absent from this
-# particular sample. Count 1 blocks changes but never supplies a candidate.
+# particular sample. Count 1 protects a word without making it an automatic correction.
 KEEP = {
     'ru': """том тома тому томом томе мэри саня саша паша коля маша таня катя
         даша егор антон ваня оля лена кирилл артём артем илья настя серёжа сережа
@@ -136,6 +174,8 @@ def build(lang):
         after['^'][tokens[0]] += 1
         if len(tokens) > 1:
             after['^ ' + tokens[0]][tokens[1]] += 4
+    for word in MOBILE[lang].split():
+        counts[word] = max(3, counts[word])
     for word in KEEP[lang].split():
         counts.setdefault(word, 1)
     # Keep rare entries as a veto against replacing correctly typed uncommon words.

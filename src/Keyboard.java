@@ -227,7 +227,7 @@ public final class Keyboard extends InputMethodService {
     // The first slot previews the edit that a press of space would apply.
     private static String[] showCorrectionFirst(String correction, String[] choices) {
         if (correction == null) return choices;
-        String[] result = new String[Math.min(3, choices.length + 1)];
+        String[] result = new String[Math.min(Predictor.MAX_SUGGESTIONS, choices.length + 1)];
         result[0] = correction;
         int n = 1;
         for (String word : choices) {
@@ -505,6 +505,7 @@ public final class Keyboard extends InputMethodService {
             afterStroke.add(() -> press(key));
             return;
         }
+        panel.collapseCandidates();
         if (key.equals("menu")) {
             showShortcuts(!shortcuts);
             return;

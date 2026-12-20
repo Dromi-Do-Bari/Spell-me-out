@@ -4,6 +4,7 @@ https://huggingface.co/makes-sense/keyboard-36kb/tree/f0d393261beae7d8d9214c6830
 Changes: weights converted to SMO1, word list combined with frequency data.
 Russian weights adapted from S0 by remapping characters and fine-tuning on Tatoeba.
 Russian and English word and continuation counts derived from Tatoeba (CC BY 2.0 FR).
+Both lexicons also include everyday terms for typing and mobile devices.
 See corpus.md for sources, contributors and terms.
 
 Material Symbols Rounded © Google, Apache 2.0

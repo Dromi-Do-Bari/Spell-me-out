@@ -29,6 +29,7 @@ import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
@@ -237,7 +238,7 @@ public class KeyboardTest {
 
     private void checkCorrection(String original, String corrected) throws Exception {
         type(original);
-        awaitCandidate(corrected);
+        assertEquals("candidate0", awaitCandidate(corrected).getTag());
         tap(" ");
         assertEquals(corrected + " ", text());
         tap("delete");
@@ -276,6 +277,111 @@ public class KeyboardTest {
         tap("lang");
         start(InputType.TYPE_CLASS_TEXT);
         checkCompletion("tomorr", "tomorrow", "[a-zA-Z'-]+");
+    }
+
+    // The test panel is laid out but not attached to a window, so isShown() is always false.
+    private boolean available(String tag) {
+        View view = panel.findViewWithTag(tag);
+        if (view == null || !view.isEnabled()) return false;
+        while (view != panel) {
+            if (view.getVisibility() != View.VISIBLE) return false;
+            view = (View) view.getParent();
+        }
+        return true;
+    }
+
+    private void checkExpandedChoices(String prefix, String letter) throws Exception {
+        tap("shift");
+        type(prefix);
+        awaitCandidate(null);
+        String first = ((TextView) key("candidate0")).getText().toString();
+        assertFalse(available("candidate3"));
+        new Finger("expandCandidates").lift();
+        int height = panel.getHeight();
+        assertEquals(first, ((TextView) key("candidate0")).getText().toString());
+        assertTrue(available(" "));
+        assertFalse(available(letter));
+        HashSet<String> choices = new HashSet<>();
+        for (int i = 0; i < 12; i++) {
+            String tag = "candidate" + i;
+            assertTrue("Missing visible choice " + i, available(tag));
+            String word = ((TextView) key(tag)).getText().toString();
+            assertFalse(word.isEmpty());
+            assertTrue(word, Character.isUpperCase(word.charAt(0)));
+            assertTrue("Duplicate choice " + word, choices.add(word));
+        }
+        assertFalse(available("candidate12"));
+        String last = ((TextView) key("candidate11")).getText().toString();
+        Finger choice = new Finger("candidate11");
+        assertEquals(height, panel.getHeight());
+        choice.lift();
+        assertEquals(last + " ", text());
+        assertTrue(available(letter));
+        assertFalse(available("candidate11"));
+        tap(".");
+        assertEquals(last + ".", text());
+    }
+
+    @Test public void twelfthChoiceReplacesCapitalizedStemOnBothLayouts() throws Exception {
+        start(InputType.TYPE_CLASS_TEXT);
+        checkExpandedChoices("пр", "я");
+        tap("lang");
+        start(InputType.TYPE_CLASS_TEXT);
+        checkExpandedChoices("th", "q");
+    }
+
+    @Test public void nearMatchesAreManualEvenWhenTheListIsExpanded() throws Exception {
+        start(InputType.TYPE_CLASS_TEXT);
+        type("подскази");
+        assertEquals("candidate0", awaitCandidate("подсказки").getTag());
+        tap("expandCandidates");
+        assertTrue(available("candidate11"));
+        tap("candidate0");
+        assertEquals("подсказки ", text());
+        assertTrue(available("я"));
+
+        start(InputType.TYPE_CLASS_TEXT);
+        type("здраствуите");
+        awaitCandidate("здравствуйте");
+        assertFalse(available("expandCandidates"));
+        tap(" ");
+        assertEquals("здраствуите ", text());
+    }
+
+    @Test public void collapsingAndMovingCursorDismissExpandedSuggestions() throws Exception {
+        start(InputType.TYPE_CLASS_TEXT);
+        type("пр");
+        awaitCandidate(null);
+        tap("expandCandidates");
+        assertTrue(available("candidate11"));
+        tap("expandCandidates");
+        assertTrue(available("я"));
+        assertFalse(available("candidate3"));
+        assertEquals("пр", text());
+        tap("expandCandidates");
+        View stale = key("candidate11");
+        editor.setSelection(1);
+        ime.onUpdateSelection(2, 2, 1, 1, -1, -1);
+        stale.performClick();
+        assertEquals("пр", text());
+        assertCaret(1);
+        assertTrue(available("я"));
+        assertFalse(available("candidate3"));
+    }
+
+    @Test public void expandedChoicesCannotFollowUserIntoPasswordField() throws Exception {
+        start(InputType.TYPE_CLASS_TEXT);
+        type("пр");
+        awaitCandidate(null);
+        tap("expandCandidates");
+        View stale = key("candidate11");
+        start(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        stale.performClick();
+        type("пароль");
+        assertEquals("пароль", text());
+        assertFalse(available("expandCandidates"));
+        assertFalse(available("candidate11"));
+        assertEquals(0, contextReads);
     }
 
     @Test public void shiftReturnsToLowercaseAndSymbolsRoundTrip() {

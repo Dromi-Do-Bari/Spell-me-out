@@ -13,9 +13,11 @@ import java.util.Map;
 
 /** One instance per layout. Called only on the keyboard's prediction worker. */
 final class Predictor {
+    static final int MAX_SUGGESTIONS = 12;
     private static final String[] NONE = new String[0];
     private final TinyLlama model;
     private final SwipeDecoder decoder;
+    private final Spelling spelling;
     private final String alphabet;
     private final Word[] byFrequency;
     private final Word[][] initials;
@@ -46,6 +48,7 @@ final class Predictor {
             byFrequency[i] = w;
             dictionary.put(w.text, w);
         }
+        spelling = new Spelling(byFrequency);
         // Keep frequency order. Swiping can match rare words by shape;
         // ordinary completions still stop at the first singleton.
         initials = new Word[alphabet.length()][];
@@ -123,7 +126,10 @@ final class Predictor {
         }
     }
 
-    private static final Comparator<Choice> BEST = (a, b) -> Double.compare(b.score, a.score);
+    private static final Comparator<Choice> BEST = (a, b) -> {
+        int order = Double.compare(b.score, a.score);
+        return order == 0 ? a.word.text.compareTo(b.word.text) : order;
+    };
 
     // Score the proposed continuation (including a word boundary) under the
     // character Transformer. Branches share the already computed left context.
@@ -177,14 +183,13 @@ final class Predictor {
                 if (--remaining == 0) break;
             }
         }
-        if (length >= 3 && !dictionary.containsKey(prefix)) {
+        if (!pool.isEmpty() && length >= 3 && !dictionary.containsKey(prefix)) {
             for (Choice fix : edits(input)) {
                 if (!fix.word.text.startsWith(prefix))
                     pool.putIfAbsent(fix.word, fix.score - 0.45 * Math.log(fix.word.count) - 1.8);
             }
         }
-        if (pool.isEmpty()) return NONE;
-        float[] p = model.predict(input.history + prefix);
+        float[] p = pool.isEmpty() ? null : model.predict(input.history + prefix);
         ArrayList<Choice> best = new ArrayList<>();
         for (Map.Entry<Word, Double> entry : pool.entrySet()) {
             Word w = entry.getKey();
@@ -194,7 +199,7 @@ final class Predictor {
             best.add(new Choice(w, score));
         }
         best.sort(BEST);
-        if (best.size() > 12) best.subList(12, best.size()).clear();
+        if (best.size() > MAX_SUGGESTIONS) best.subList(MAX_SUGGESTIONS, best.size()).clear();
         for (Choice candidate : best) {
             String word = candidate.word.text;
             if (word.startsWith(prefix)) {
@@ -205,9 +210,35 @@ final class Predictor {
             }
         }
         best.sort(BEST);
-        String[] result = new String[Math.min(3, best.size())];
+        // Preserve the model's completion ranking and fill empty slots with close spellings.
+        if (length >= 2 && best.size() < MAX_SUGGESTIONS)
+            addSimilar(input, pool, best);
+        String[] result = new String[length == 0 ? Math.min(3, best.size()) : best.size()];
         for (int i = 0; i < result.length; i++) result[i] = input.cased(best.get(i).word.text);
         return result;
+    }
+
+    private void addSimilar(Input input, Map<Word, Double> existing, ArrayList<Choice> best) {
+        int room = MAX_SUGGESTIONS - best.size();
+        ArrayList<Choice> near = new ArrayList<>(room + 1);
+        spelling.begin(input.stem);
+        try {
+            for (int i = 0; i < byFrequency.length; i++) {
+                Word w = byFrequency[i];
+                double cost = spelling.cost(i, w.text);
+                if (!Double.isFinite(cost) || existing.containsKey(w)) continue;
+                double score = -cost + .084 * Math.log(w.count) +
+                        .09 * support(input.one, w) + .13 * support(input.two, w);
+                if (near.size() == room && score <= near.get(room - 1).score) continue;
+                int at = near.size();
+                while (at > 0 && score > near.get(at - 1).score) at--;
+                near.add(at, new Choice(w, score));
+                if (near.size() > room) near.remove(room);
+            }
+        } finally {
+            spelling.clear();
+        }
+        best.addAll(near);
     }
 
     private void consider(Map<Word, Double> options, String text, double bonus) {
